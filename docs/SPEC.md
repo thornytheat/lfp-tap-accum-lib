@@ -75,7 +75,16 @@
 返回检查点修订号、当前参数权重/偏置、已提交/已撤回批次数及近期回执摘要。
 
 ### `POST /cathode/shards/retract`
-请求体：`{"batch_id": "batch-20261210-001", "reason": "late_moisture_fault"}`。将批次标记为 `retracted`，回滚检查点至提交前快照并写入 `retraction_log`。
+请求体：`{"batch_id": "batch-20261210-001", "reason": "late_moisture_fault"}`。将批次标记为 `retracted`，随后从账本创世状态开始，按入账（修订号）顺序仅重放其余仍为 `committed` 的批次：每批持久化的 `ShardAccumulator` 充分统计量与提交时的优化器超参原样复用，因此撤回后检查点与“只用剩余批次训练”的结果逐位一致，与撤回批次在链中的位置及撤回次数无关。撤回本身占用一个新修订号并写入 `retraction_log`；对已撤回批次重复撤回为幂等无操作。
+
+### `POST /cathode/ledger/recover`
+请求体：`{"persist": false}`。交班续训前从所有仍入账的批次重建检查点权重，返回重放批次数、跳过的撤回批次数、恢复后的权重/偏置以及耗时（毫秒）与 `tracemalloc` 内存峰值（KB）。`persist=false`（默认）只读不改账；`persist=true` 以新修订号原子写回。600 料斗规模下恢复耗时须低于 1 秒、内存峰值须低于 8 MiB。
+
+### 重试与内容冲突
+按 `batch_id` 重试时，仅当请求携带的料斗有效载荷与已入账回执一致（内容摘要、配方版本、分片、键摘要均相同）才返回幂等重放回执（`receipt.duplicate=true`）。同一 `batch_id` 携带不同料斗数据（即使规范键不变、仅观测值变化）一律返回 `409 Conflict`（`error=batch_content_conflict`），且不写入任何数据、不推进修订号；调用方须更换新批号或先显式撤回旧批次。
+
+### 并发上报
+班组并发上报期间，账本在进程内以可重入互斥锁串行化“读修订号→计算→入账”的完整临界区，配合 SQLite WAL 与 `expected_revision` 乐观锁，保证每条回执的修订号唯一且连续、无丢更新；交班续训读取的检查点权重恒等于已确认入账回执串联重放的结果。
 
 ### `POST /cathode/rules`
 请求体：`{"recipe_version": "carb-v2", "learning_rate": 0.03, "ridge_alpha": 0.02, "max_grad_norm": 3.5, "notes": "..."}`。返回 `201 Created`。
@@ -84,6 +93,7 @@
 
 - `python3 -m lfp_tap_accum demo [--hoppers 96] [--batch-span 12]`
 - `python3 -m lfp_tap_accum bench [--hoppers 600] [--batch-span 32]`
+- `python3 -m lfp_tap_accum recover [--hoppers 600] [--batches 20] [--batch-span 10] [--retract-index 7]`
 - `python3 -m lfp_tap_accum fault-replay`
 - `python3 -m lfp_tap_accum serve [--host 127.0.0.1] [--port 8080] [--db :memory:]`
 

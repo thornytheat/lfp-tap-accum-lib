@@ -48,7 +48,11 @@ hopper_slice
 
 - `TapOptimizerService` 直接从 `ShardAccumulator` 精确求解加权岭回归梯度与目标函数值，执行防溢出 L2 梯度范数限幅后步进参数。
 - 严格版本锁拒绝跨配方混入累积；调用 `switch_recipe_version` 强制清空挂起缓冲并递增 `version_reset_count`。
-- `CathodeLedgerService` 使用 SQLite WAL 模式持久化 `carbon_recipes`、`ledger_checkpoint`、`batch_commits` 与 `retraction_log`，提供按 `batch_id` 幂等去重、基于 `expected_revision` 的乐观锁冲突拦截（HTTP 409）以及迟到分片撤回回滚。
+- `CathodeLedgerService` 使用 SQLite WAL 模式持久化 `carbon_recipes`、`ledger_checkpoint`、`batch_commits` 与 `retraction_log`，提供按 `batch_id` 幂等去重、基于 `expected_revision` 的乐观锁冲突拦截（HTTP 409）以及迟到分片撤回。
+- `batch_commits` 额外持久化每批合并后的 `ShardAccumulator` 充分统计量快照、提交时的 `OptimizerConfig` 超参与覆盖全部料斗矩的 `content_digest`（旧库通过 `ALTER TABLE` 在线迁移列，默认空串向后兼容）。
+- **撤回即重放**：梯度步进不可逆，撤回不恢复某批的 `state_before` 快照，而是把该批标记为 `retracted` 后从创世状态按修订号顺序重放所有仍入账批次（含逐批超参与配方切换），故中段撤回、连续撤回、重复撤回的结果都与“仅用剩余批次训练”逐位一致。
+- **内容冲突**：同 `batch_id` 重试先比对 `content_digest`/配方/分片/键摘要，载荷漂移即抛 `BatchContentConflictError`（HTTP 409）且零写入；完全一致才返回幂等回执。
+- **并发与恢复**：账本内 `threading.RLock` 与流水线级互斥锁串行化检查-再-写入临界区，保证并发上报回执修订号连续无丢更新；`recover_checkpoint` 以纯重放支撑交班续训，600 料斗恢复预算为 1 秒 / 8 MiB。
 
 ## 4. 后续迭代规划
 

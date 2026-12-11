@@ -12,6 +12,14 @@ class OptimisticLockError(RuntimeError):
     """Raised when a commit targets a stale ledger revision."""
 
 
+class BatchContentConflictError(RuntimeError):
+    """Raised when a retried batch_id carries different hopper data than the booked receipt.
+
+    The ledger is intentionally left untouched: callers must allocate a new batch_id
+    (or explicitly retract the old one) instead of silently overwriting the receipt.
+    """
+
+
 @dataclass(frozen=True)
 class CarbonRecipeRule:
     """Registered carbonization process rule version."""
@@ -70,6 +78,32 @@ class RetractionResult:
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+@dataclass(frozen=True)
+class LedgerRecoveryReport:
+    """Telemetry for rebuilding the checkpoint purely from the remaining booked batches."""
+
+    batches_replayed: int
+    batches_skipped_retracted: int
+    recovered_revision: int
+    recovered_step_count: int
+    weights: tuple[float, ...]
+    bias: float
+    elapsed_ms: float
+    peak_kb: float
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "batches_replayed": self.batches_replayed,
+            "batches_skipped_retracted": self.batches_skipped_retracted,
+            "recovered_revision": self.recovered_revision,
+            "recovered_step_count": self.recovered_step_count,
+            "weights": list(self.weights),
+            "bias": self.bias,
+            "elapsed_ms": round(self.elapsed_ms, 3),
+            "peak_kb": round(self.peak_kb, 3),
+        }
 
 
 @dataclass(frozen=True)

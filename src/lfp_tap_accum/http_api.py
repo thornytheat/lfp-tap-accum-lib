@@ -8,7 +8,7 @@ import json
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
-from .cathode_ledger.contracts import OptimisticLockError
+from .cathode_ledger.contracts import BatchContentConflictError, OptimisticLockError
 from .hopper_slice.contracts import HopperReading, SinterWindow
 from .pipeline import CathodeAlignmentPipeline
 from .tap_optimizer.contracts import RecipeVersionLockError
@@ -19,6 +19,7 @@ ROUTES_CATALOG: tuple[dict[str, str], ...] = (
     {"method": "POST", "path": "/cathode/hoppers/align", "summary": "Align hopper micro-batches and commit step"},
     {"method": "GET", "path": "/cathode/ledger", "summary": "Inspect checkpoint state and recent batch receipts"},
     {"method": "POST", "path": "/cathode/shards/retract", "summary": "Retract late or invalid shard batch"},
+    {"method": "POST", "path": "/cathode/ledger/recover", "summary": "Rebuild checkpoint from surviving booked batches"},
     {"method": "POST", "path": "/cathode/rules", "summary": "Register or update carbonization recipe rule"},
 )
 
@@ -92,12 +93,16 @@ class CathodeRequestHandler(BaseHTTPRequestHandler):
                 self._handle_align(body)
             elif route == "/cathode/shards/retract":
                 self._handle_retract(body)
+            elif route == "/cathode/ledger/recover":
+                self._handle_recover(body)
             elif route == "/cathode/rules":
                 self._handle_register_rule(body)
             else:
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": "route_not_found", "path": route})
         except OptimisticLockError as exc:
             self._send_json(HTTPStatus.CONFLICT, {"error": "optimistic_lock_conflict", "detail": str(exc)})
+        except BatchContentConflictError as exc:
+            self._send_json(HTTPStatus.CONFLICT, {"error": "batch_content_conflict", "detail": str(exc)})
         except RecipeVersionLockError as exc:
             self._send_json(HTTPStatus.CONFLICT, {"error": "recipe_version_lock", "detail": str(exc)})
         except KeyError as exc:
@@ -135,6 +140,11 @@ class CathodeRequestHandler(BaseHTTPRequestHandler):
             raise ValueError("batch_id is required")
         outcome = self.server.pipeline.retract_shard(batch_id, str(body.get("reason", "late_hopper_retraction")))
         self._send_json(HTTPStatus.OK, outcome.to_dict())
+
+    def _handle_recover(self, body: dict[str, Any]) -> None:
+        persist = bool(body.get("persist", False))
+        report = self.server.pipeline.recover_ledger(persist=persist)
+        self._send_json(HTTPStatus.OK, report.to_dict())
 
     def _handle_register_rule(self, body: dict[str, Any]) -> None:
         recipe_version = str(body.get("recipe_version", "")).strip()

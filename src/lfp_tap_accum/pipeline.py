@@ -7,11 +7,18 @@ import json
 import math
 from pathlib import Path
 import random
+import threading
 from typing import Any, Sequence
 
 from .carbon_rescale.contracts import ScalingProfile
 from .carbon_rescale.service import CarbonRescaleService
-from .cathode_ledger.contracts import BatchCommitReceipt, CarbonRecipeRule, LedgerSnapshot, RetractionResult
+from .cathode_ledger.contracts import (
+    BatchCommitReceipt,
+    CarbonRecipeRule,
+    LedgerRecoveryReport,
+    LedgerSnapshot,
+    RetractionResult,
+)
 from .cathode_ledger.service import CathodeLedgerService
 from .density_diff.contracts import FiveModeParityReport, ResidualAudit, ThroughputBenchReport
 from .density_diff.service import DensityDiffService
@@ -19,7 +26,8 @@ from .hopper_slice.contracts import FEATURE_KEYS, HopperReading, SinterWindow, S
 from .hopper_slice.service import HopperSliceService
 from .kiln_sentinel.contracts import KilnSentinelConfig, SentinelSummary, WeightedSample
 from .kiln_sentinel.service import KilnSentinelService
-from .rotary_combine.service import RotaryCombineService
+from .rotary_combine.contracts import ShardAccumulator
+from .rotary_combine.service import RotaryCombineService, merge_accumulators
 from .tap_optimizer.contracts import OptimizerConfig, OptimizerState
 from .tap_optimizer.service import TapOptimizerService
 
@@ -128,6 +136,9 @@ class CathodeAlignmentPipeline:
         )
         self.ledger = CathodeLedgerService(db_path=db_path, feature_dim=len(FEATURE_KEYS))
         self.density_diff = DensityDiffService()
+        # Crews report concurrently: serialize the full prepare->commit critical section so
+        # every handed-off continuation trains from a checkpoint that has a booked receipt.
+        self._commit_lock = threading.RLock()
 
     def close(self) -> None:
         self.ledger.close()
@@ -174,37 +185,51 @@ class CathodeAlignmentPipeline:
         verify_parity: bool = True,
     ) -> AlignmentRunResult:
         """Run full 7-stage alignment, residual audit, optional 5-mode parity check, and commit."""
-        weighted, slice_audit, sentinel_summary, profile = self.prepare_weighted_samples(
-            readings, recipe_version, batch_span, window
-        )
-        opt_svc = self._optimizer_for_recipe(recipe_version)
-        current_rev, state_before = self.ledger.load_checkpoint()
-        base_state = (
-            opt_svc.switch_recipe_version(state_before, recipe_version)
-            if state_before.recipe_version != recipe_version
-            else state_before
-        )
-        working = base_state
-        span = max(1, batch_span)
-        for idx in range(0, len(weighted), span):
-            acc = self.rotary_combine.reduce_slice(weighted[idx : idx + span], f"{shard_id}-{idx}")
-            working = opt_svc.accumulate_shard(working, acc, recipe_version)
+        with self._commit_lock:
+            weighted, slice_audit, sentinel_summary, profile = self.prepare_weighted_samples(
+                readings, recipe_version, batch_span, window
+            )
+            opt_svc = self._optimizer_for_recipe(recipe_version)
+            current_rev, state_before = self.ledger.load_checkpoint()
+            base_state = (
+                opt_svc.switch_recipe_version(state_before, recipe_version)
+                if state_before.recipe_version != recipe_version
+                else state_before
+            )
+            working = base_state
+            span = max(1, batch_span)
+            slice_accumulators: list[ShardAccumulator] = []
+            for idx in range(0, len(weighted), span):
+                acc = self.rotary_combine.reduce_slice(weighted[idx : idx + span], f"{shard_id}-{idx}")
+                slice_accumulators.append(acc)
+                working = opt_svc.accumulate_shard(working, acc, recipe_version)
 
-        state_after, step_report = opt_svc.apply_accumulated_step(working)
-        residual_audit = self.density_diff.audit_step(weighted, state_before, state_after)
-        parity = (
-            self.density_diff.check_five_modes(weighted, base_state, opt_svc.config, max(1, min(span, 8)))
-            if verify_parity and weighted
-            else None
-        )
-        receipt = self.ledger.commit_batch(
-            batch_id, shard_id, state_before, state_after, step_report,
-            expected_revision if expected_revision is not None else current_rev,
-        )
-        return AlignmentRunResult(receipt, slice_audit, sentinel_summary, residual_audit, parity, profile)
+            state_after, step_report = opt_svc.apply_accumulated_step(working)
+            # Exact sufficient statistics for the whole batch: retraction replay reconstructs
+            # this same step without re-ingesting any hopper readings.
+            batch_accumulator = merge_accumulators(slice_accumulators, f"{shard_id}-batch")
+            residual_audit = self.density_diff.audit_step(weighted, state_before, state_after)
+            parity = (
+                self.density_diff.check_five_modes(weighted, base_state, opt_svc.config, max(1, min(span, 8)))
+                if verify_parity and weighted
+                else None
+            )
+            receipt = self.ledger.commit_batch(
+                batch_id, shard_id, state_before, state_after, step_report,
+                expected_revision if expected_revision is not None else current_rev,
+                accumulator=batch_accumulator,
+                optimizer_config=opt_svc.config,
+            )
+            return AlignmentRunResult(receipt, slice_audit, sentinel_summary, residual_audit, parity, profile)
 
     def retract_shard(self, batch_id: str, reason: str = "late_hopper_retraction") -> RetractionResult:
-        return self.ledger.retract_batch(batch_id, reason)
+        with self._commit_lock:
+            return self.ledger.retract_batch(batch_id, reason)
+
+    def recover_ledger(self, persist: bool = False) -> LedgerRecoveryReport:
+        """Rebuild checkpoint weights from the surviving booked batches (shift handover)."""
+        with self._commit_lock:
+            return self.ledger.recover_checkpoint(persist=persist)
 
     def ledger_snapshot(self, limit: int = 20) -> LedgerSnapshot:
         return self.ledger.snapshot(limit)

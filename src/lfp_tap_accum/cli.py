@@ -107,6 +107,39 @@ def _cmd_fault_replay(_args: argparse.Namespace) -> dict[str, object]:
         pipeline.close()
 
 
+def _cmd_recover(args: argparse.Namespace) -> dict[str, object]:
+    """Exercise shift-handover recovery: book batches, retract one, then replay survivors."""
+    pipeline = CathodeAlignmentPipeline(db_path=":memory:")
+    try:
+        per_batch = max(1, args.hoppers // args.batches)
+        for batch_index in range(args.batches):
+            readings = generate_kiln_hopper_stream(
+                count=per_batch, seed=700 + batch_index, inject_faults=False
+            )
+            pipeline.align_and_commit_batch(
+                f"recover-batch-{batch_index:03d}", readings, "carb-v1",
+                max(1, args.batch_span), verify_parity=False,
+            )
+        retract_id = f"recover-batch-{args.retract_index:03d}"
+        retraction = pipeline.retract_shard(retract_id, reason="cli_recover_probe")
+        report = pipeline.recover_ledger()
+        _, state = pipeline.ledger.load_checkpoint()
+        return {
+            "mode": "recover",
+            "hoppers": per_batch * args.batches,
+            "batches_booked": args.batches,
+            "retracted_batch": retract_id,
+            "retraction": retraction.to_dict(),
+            "recovery": report.to_dict(),
+            "within_one_second": report.elapsed_ms < 1000.0,
+            "within_eight_mb": report.peak_kb < 8.0 * 1024.0,
+            "checkpoint_weights": list(state.weights),
+            "checkpoint_bias": state.bias,
+        }
+    finally:
+        pipeline.close()
+
+
 def _cmd_serve(args: argparse.Namespace) -> int:
     pipeline = CathodeAlignmentPipeline(db_path=args.db)
     server = create_http_server(args.host, args.port, pipeline)
@@ -129,6 +162,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_bench = sub.add_parser("bench", help="Benchmark O(N) throughput, P95 latency, and memory")
     p_bench.add_argument("--hoppers", type=int, default=600)
     p_bench.add_argument("--batch-span", type=int, default=32)
+    p_recover = sub.add_parser("recover", help="Replay surviving batches after a retraction under time/memory budgets")
+    p_recover.add_argument("--hoppers", type=int, default=600)
+    p_recover.add_argument("--batches", type=int, default=20)
+    p_recover.add_argument("--batch-span", type=int, default=10)
+    p_recover.add_argument("--retract-index", type=int, default=7)
     sub.add_parser("fault-replay", help="Replay numerical, locking, and rollback edge scenarios")
     p_serve = sub.add_parser("serve", help="Start HTTP API server")
     p_serve.add_argument("--host", default="127.0.0.1")
@@ -141,7 +179,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.command == "serve":
         return _cmd_serve(args)
-    payload = _cmd_demo(args) if args.command == "demo" else _cmd_bench(args) if args.command == "bench" else _cmd_fault_replay(args)
+    if args.command == "demo":
+        payload = _cmd_demo(args)
+    elif args.command == "bench":
+        payload = _cmd_bench(args)
+    elif args.command == "recover":
+        payload = _cmd_recover(args)
+    else:
+        payload = _cmd_fault_replay(args)
     print(json.dumps(payload, ensure_ascii=False, indent=2))
     return 0
 

@@ -131,6 +131,57 @@ class TestApiAndCli(unittest.TestCase):
         self.assertTrue(ret_body["retracted"])
         self.assertEqual(ret_body["restored_step_count"], 0)
 
+    def test_same_batch_id_with_changed_hopper_returns_409_without_ledger_mutation(self) -> None:
+        rows = [r.to_dict() for r in generate_kiln_hopper_stream(count=20, seed=404)]
+        payload = {"batch_id": "http-batch-conflict", "recipe_version": "carb-v1", "readings": rows}
+        code, _ = _http_json(f"{self.base}/cathode/hoppers/align", method="POST", payload=payload)
+        self.assertEqual(code, 200)
+
+        mutated = list(rows)
+        changed = dict(mutated[0])
+        changed["oxygen_ppm"] = float(changed["oxygen_ppm"]) + 60.0
+        mutated[0] = changed
+        conflict_code, err = _http_json(
+            f"{self.base}/cathode/hoppers/align",
+            method="POST",
+            payload={"batch_id": "http-batch-conflict", "recipe_version": "carb-v1", "readings": mutated},
+        )
+        self.assertEqual(conflict_code, 409)
+        self.assertEqual(err["error"], "batch_content_conflict")
+
+        ledger_code, ledger = _http_json(f"{self.base}/cathode/ledger")
+        self.assertEqual(ledger_code, 200)
+        self.assertEqual(ledger["committed_batches"], 1)
+        self.assertEqual(ledger["retracted_batches"], 0)
+
+    def test_recover_endpoint_rebuilds_checkpoint_from_surviving_batches(self) -> None:
+        for batch_id, seed in (("rc-1", 1), ("rc-2", 2), ("rc-3", 3)):
+            rows = [r.to_dict() for r in generate_kiln_hopper_stream(count=18, seed=seed)]
+            code, _ = _http_json(
+                f"{self.base}/cathode/hoppers/align",
+                method="POST",
+                payload={"batch_id": batch_id, "recipe_version": "carb-v1", "readings": rows},
+            )
+            self.assertEqual(code, 200)
+        ret_code, _ = _http_json(
+            f"{self.base}/cathode/shards/retract",
+            method="POST",
+            payload={"batch_id": "rc-2", "reason": "late_moisture_fault"},
+        )
+        self.assertEqual(ret_code, 200)
+        rec_code, report = _http_json(
+            f"{self.base}/cathode/ledger/recover", method="POST", payload={"persist": False}
+        )
+        self.assertEqual(rec_code, 200)
+        self.assertEqual(report["batches_replayed"], 2)
+        self.assertEqual(report["batches_skipped_retracted"], 1)
+        self.assertLess(report["elapsed_ms"], 1000.0)
+        self.assertLess(report["peak_kb"], 8.0 * 1024.0)
+
+        _, ledger = _http_json(f"{self.base}/cathode/ledger")
+        self.assertEqual(ledger["state"]["weights"], report["weights"])
+        self.assertEqual(ledger["state"]["bias"], report["bias"])
+
     def test_invalid_http_requests_return_clean_status(self) -> None:
         code_404, _ = _http_json(f"{self.base}/unknown/path")
         self.assertEqual(code_404, 404)
