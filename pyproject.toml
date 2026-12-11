@@ -1,0 +1,15 @@
+[build-system]
+requires = []
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "lfp-tap-accum"
+version = "0.2.0"
+description = "LFP rotary carbonization kiln tap density micro-batch gradient accumulation and numerical alignment"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]

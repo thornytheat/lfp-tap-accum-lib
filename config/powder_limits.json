@@ -1,0 +1,30 @@
+{
+  "schema_version": "powder-limits.v2",
+  "missing_sentinels": [-999.0, -9999.0, 999999.0],
+  "physical_bounds": {
+    "carbon_coat_ratio": [0.002, 0.085],
+    "kiln_rpm": [0.3, 12.0],
+    "oxygen_ppm": [0.0, 650.0],
+    "peak_temp_c": [520.0, 880.0],
+    "tap_density_g_cm3": [0.75, 1.85]
+  },
+  "heavy_tail_compaction": {
+    "min_carbon_coat_ratio": 0.022,
+    "min_tap_density_g_cm3": 1.38,
+    "max_tap_density_g_cm3": 1.72,
+    "max_oxygen_ppm": 220.0
+  },
+  "sentinel_thresholds": {
+    "oxygen_spike_ppm": 420.0,
+    "ring_rpm_drop_ratio": 0.45,
+    "temp_deviation_c": 95.0,
+    "quarantine_weight": 0.0,
+    "downweight_factor": 0.15
+  },
+  "optimizer_defaults": {
+    "learning_rate": 0.04,
+    "ridge_alpha": 0.015,
+    "max_grad_norm": 4.0,
+    "micro_batch_size": 16
+  }
+}

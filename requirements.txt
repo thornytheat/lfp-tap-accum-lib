@@ -1,0 +1,2 @@
+# Zero third-party runtime dependencies; Python 3.11 standard library only.
+# SQLite3, Decimal, HTTP server, unittest, and tracemalloc are built-in.

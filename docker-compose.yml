@@ -1,0 +1,14 @@
+services:
+  app:
+    build: .
+    ports:
+      - "18549:8080"
+    environment:
+      - PYTHONPATH=/app/src
+      - LFP_TAP_DB=/data/cathode_ledger.sqlite3
+    volumes:
+      - lfp_ledger_data:/data
+    restart: unless-stopped
+
+volumes:
+  lfp_ledger_data:

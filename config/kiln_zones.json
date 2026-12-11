@@ -1,0 +1,33 @@
+{
+  "schema_version": "kiln-zones.v2",
+  "kilns": [
+    {
+      "kiln_id": "RCK-01",
+      "zone_label": "preheat-carbonize-alpha",
+      "nominal_rpm": 2.4,
+      "peak_temp_c": 745.0,
+      "oxygen_ppm_cap": 180.0
+    },
+    {
+      "kiln_id": "RCK-02",
+      "zone_label": "preheat-carbonize-beta",
+      "nominal_rpm": 2.6,
+      "peak_temp_c": 755.0,
+      "oxygen_ppm_cap": 180.0
+    },
+    {
+      "kiln_id": "RCK-03",
+      "zone_label": "high-compaction-gamma",
+      "nominal_rpm": 2.1,
+      "peak_temp_c": 768.0,
+      "oxygen_ppm_cap": 150.0
+    }
+  ],
+  "default_window_sec": 3600,
+  "canonical_feature_order": [
+    "carbon_coat_ratio",
+    "kiln_rpm",
+    "oxygen_ppm",
+    "peak_temp_c"
+  ]
+}
